@@ -11,6 +11,7 @@ const stop = get('#stop');
 let lastFile;
 async function clearPreview() {
   generation++;
+  get('#buffer').hidden = true;
   player?.destroy();
   player = undefined;
   video.onerror = null;
@@ -132,13 +133,32 @@ get('#paste').onclick = async () => {
   }
 };
 
+const bufferSeconds = 90;
+function showBuffer() {
+  const meter = get('#buffer');
+  meter.hidden = !player || video.hidden;
+  if (meter.hidden) return;
+  const ranges = video.buffered;
+  let ahead = 0;
+  for (let index = 0; index < ranges.length; index++) {
+    if (ranges.start(index) <= video.currentTime && ranges.end(index) >= video.currentTime) {
+      ahead = ranges.end(index) - video.currentTime;
+      break;
+    }
+  }
+  meter.textContent = Math.floor(ahead) + ' s precaricati';
+}
+for (const event of ['timeupdate', 'progress', 'seeking']) {
+  video.addEventListener(event, showBuffer);
+}
+
 get('#watch').onclick = async () => {
   const url = get('#url').value.trim();
   if (!url.startsWith('https://')) {
     message.textContent = 'Indirizzo HTTPS non valido.';
     return;
   }
-  if (lastFile) {
+  if (lastFile || !video.hidden && !video.error && !message.textContent) {
     video.play().catch(() => message.textContent = 'Riproduzione non disponibile.');
     return;
   }
@@ -151,11 +171,17 @@ get('#watch').onclick = async () => {
   video.hidden = false;
   video.onerror = failed;
   try {
-    if (video.canPlayType('application/vnd.apple.mpegurl') || /\.mp4($|[?#])/i.test(url)) {
+    if (!window.Hls?.isSupported() || /\.mp4($|[?#])/i.test(url)) {
       video.src = url;
     } else {
       const Hls = window.Hls;
-      player = new Hls();
+      player = new Hls({
+        maxBufferLength: bufferSeconds,
+        maxMaxBufferLength: bufferSeconds,
+        backBufferLength: 20,
+        preferManagedMediaSource: true
+      });
+      player.on(Hls.Events.BUFFER_APPENDED, showBuffer);
       player.on(Hls.Events.ERROR, (_, data) => {
         if (data.fatal) failed();
       });
@@ -217,49 +243,42 @@ get('form').onsubmit = async event => {
   source.onchange();
   request = new AbortController();
   const {signal} = request;
-  async function read(path) {
-    const response = await fetch(root + path, {signal, credentials:'omit', redirect:'error'});
-    if (!response.ok) throw Error();
-    return response;
-  }
   async function page(path) {
-    const response = await read(path);
+    const url = new URL(path, root);
+    if (url.protocol !== 'https:') throw Error();
+    const response = await fetch(url, {signal, credentials:'omit', redirect:'error'});
+    if (!response.ok) throw Error();
+
     const template = document.createElement('template');
     template.innerHTML = await response.text();
     const data = template.content.querySelector('[data-page]')?.dataset.page;
     return {props:data ? JSON.parse(data).props : {}, content:template.content};
   }
   async function search() {
-    const term = encodeURIComponent(query);
-    try {
-      const response = await read('/api/v1/search/videos?count=18&search=' + term);
-      const {data} = await response.json();
-      if (!Array.isArray(data)) throw Error();
-      return data;
-    } catch (error) {
-      if (signal.aborted) throw error;
-      const {props} = await page('/it/search?q=' + term);
-      return props.titles.slice(0, 18).map(title => {
-        const poster = title.images?.find(image => image.type === 'poster');
-        return {
-          name:title.name,
-          id:title.id,
-          previewPath:poster && props.cdn_url + '/images/' + encodeURIComponent(poster.filename)
-        };
-      });
-    }
+    const {props} = await page('/it/search?q=' + encodeURIComponent(query));
+    return props.titles.map(title => {
+      const poster = title.images?.find(image => image.type === 'poster');
+      return {
+        name: title.name,
+        id: title.id,
+        previewPath: poster && props.cdn_url + '/images/' + encodeURIComponent(poster.filename)
+      };
+    });
   }
   async function mediaUrl(item) {
-    if (item.uuid) {
-      const response = await read('/api/v1/videos/' + encodeURIComponent(item.uuid));
-      const details = await response.json();
-      const playlist = details.streamingPlaylists?.find(track => track.type === 1);
-      return playlist?.playlistUrl || details.files?.[0]?.fileUrl;
+    let path = '/it/watch/' + encodeURIComponent(item.id);
+    // Inspect inert markup only. Never mount an external frame or run its scripts.
+    for (let depth = 0; depth < 3; depth++) {
+      const current = new URL(path, root);
+      const {props, content} = await page(current);
+      const direct = content.querySelector('video[src],video source[src]')?.getAttribute('src');
+      const media = direct || props.playlistUrl || props.videoUrl;
+      if (media) return new URL(media, current).href;
+      const embed = props.embedUrl || content.querySelector('iframe[src]')?.getAttribute('src');
+      if (!embed) break;
+      path = new URL(embed, current);
     }
-    const {props, content} = await page('/it/watch/' + encodeURIComponent(item.id));
-    const direct = content.querySelector('video[src],video source[src]')?.getAttribute('src');
-    const path = direct || props.playlistUrl || props.videoUrl;
-    return path && new URL(path, root).href;
+    throw Error();
   }
   info.textContent = 'Ricerca…';
   try {
@@ -275,10 +294,10 @@ get('form').onsubmit = async event => {
         cover.onerror = null;
         cover.src = 'icon.png';
       };
-      const path = item.previewPath || item.thumbnailPath;
+      const path = item.previewPath;
       const image = path && new URL(path, root);
       cover.src = image?.protocol === 'https:' ? image.href : 'icon.png';
-      if (item.id && !item.uuid) cover.className = 'poster';
+      cover.className = 'poster';
       const title = document.createElement('span');
       title.textContent = item.name;
       button.append(cover, title);

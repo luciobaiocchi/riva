@@ -37,3 +37,4 @@ main{max-width:860px}
 #watch,.field button[type=submit]{background:var(--mint);color:#082625}
 video{background:#000;max-height:58vh;margin-top:14px}
 @media(max-width:540px){#results{grid-template-columns:1fr 1fr;gap:10px}#results span{font-size:14px;padding:8px}.actions button{padding:10px 6px}}
+#buffer{font-size:14px;color:var(--mint);font-variant-numeric:tabular-nums}
