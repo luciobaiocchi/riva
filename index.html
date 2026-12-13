@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#081423">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="referrer" content="no-referrer">
+<title>Riva · Video offline</title>
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+</head>
+<body>
+<header><strong><img src="icon.png" alt="" width="40" height="40">Riva</strong>
+<button id="help">Guida</button></header>
+<main>
+<h1>Video offline</h1>
+<p>Salva un video in MP4 direttamente sul tuo dispositivo.</p>
+<article>
+<nav><button id="link" aria-pressed="true">Da link</button><button id="search" aria-pressed="false">Cerca video</button></nav>
+<section id="catalog" hidden>
+<form>
+<label for="source">Catalogo</label>
+<select id="source">
+<option value="sc">StreamingCommunity</option>
+<option value="peertube.tv">PeerTube</option>
+<option value="framatube.org">Framatube</option>
+</select>
+<label for="query">Titolo</label>
+<input id="query" placeholder="Cerca per titolo" required>
+<button class="primary">Cerca</button>
+</form>
+<p id="info" role="status"></p><div id="results"></div>
+</section>
+<section id="import">
+<label for="url">Link del video</label>
+<div class="field"><input type="url" autocomplete="off" id="url" placeholder="https://…" spellcheck="false"><button id="paste">Incolla</button></div>
+<p class="hint">Playlist HLS (.m3u8) o file MP4 accessibili dal browser</p>
+<button class="primary" id="full">Prepara MP4</button>
+<button id="sample">Prova 12 secondi</button>
+<button id="stop" hidden>Annulla</button>
+<p role="status" id="message"></p>
+<progress hidden max="1"></progress>
+<video hidden controls playsinline></video>
+<a class="primary" id="save" hidden download="Riva.mp4">Salva MP4</a>
+<button id="clear" hidden>Elimina copia temporanea</button>
+</section>
+</article>
+<details id="guide"><summary>Come importare da StreamingCommunity</summary>
+<ol>
+<li>In Safari salva questa pagina nei preferiti con il nome Riva.</li>
+<li>Copia il codice e sostituisci l’indirizzo del preferito con il testo copiato.<br><button id="copy">Copia codice del preferito</button></li>
+<li>Da “Cerca video” apri il catalogo, scegli un film e attiva il preferito Riva nella scheda del film.</li>
+<li>Avvia il player e attiva ancora Riva. Copia il link temporaneo e incollalo in “Da link”.</li>
+</ol>
+</details>
+<details><summary>Come salvare su iPhone e iPad</summary>
+<p>In Safari usa Condividi e Aggiungi alla schermata Home. Durante la conversione tieni aperta l’app. Premi Salva MP4 e, se si apre il video, scegli Condividi e Salva su File. Dopo il salvataggio puoi eliminare la copia temporanea.</p>
+</details>
+</main>
+<script type="module" src="app.js"></script>
+</body></html>
