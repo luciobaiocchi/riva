@@ -1,13 +1,10 @@
-import {Input, MP4, HLS_FORMATS, UrlSource, Output, Mp4OutputFormat, StreamTarget, Conversion} from './mediabunny.min.mjs';
-
+import {downloads} from './download.js';
 const get = selector => document.querySelector(selector);
 let player;
 let generation = 0;
 const message = get('#message');
 const save = get('#save');
-const progress = get('progress');
 const video = get('video');
-const stop = get('#stop');
 let lastFile;
 async function clearPreview() {
   generation++;
@@ -21,78 +18,74 @@ async function clearPreview() {
   URL.revokeObjectURL(save.href);
   save.removeAttribute('href');
   save.hidden = video.hidden = get('#clear').hidden = true;
-  if (lastFile) {
-    await lastFile.directory.removeEntry(lastFile.name).catch(() => {});
-    lastFile = undefined;
-  }
+  lastFile = false;
+}
+function preview(file) {
+  save.href = video.src = URL.createObjectURL(file);
+  lastFile = true;
+  save.hidden = video.hidden = get('#clear').hidden = false;
 }
 get('#clear').onclick = async () => {
   await clearPreview();
-  message.textContent = 'Anteprima rimossa';
+  await manager.clear();
 };
 
-async function convert(sample) {
-  const url = get('#url').value.trim();
-  if (!url.startsWith('https://')) {
-    message.textContent = 'Inserisci un indirizzo HTTPS.';
+async function page(url, signal) {
+  if (url.protocol !== 'https:') throw Error();
+  const response = await fetch(url, {signal, credentials:'omit', redirect:'error'});
+  if (!response.ok) throw Error();
+
+  const template = document.createElement('template');
+  template.innerHTML = await response.text();
+  const data = template.content.querySelector('[data-page]')?.dataset.page;
+  return {props:data ? JSON.parse(data).props : {}, content:template.content};
+}
+async function mediaUrl(path, signal) {
+  // Inspect inert markup only. Never mount an external frame or run its scripts.
+  for (let depth = 0; depth < 3; depth++) {
+    const current = new URL(path);
+    const {props, content} = await page(current, signal);
+    const direct = content.querySelector('video[src],video source[src]')?.getAttribute('src');
+    const media = direct || props.playlistUrl || props.videoUrl;
+    if (media) return new URL(media, current).href;
+    const embed = props.embedUrl || content.querySelector('iframe[src]')?.getAttribute('src');
+    if (!embed) break;
+    path = new URL(embed, current);
+  }
+  throw Error();
+}
+
+async function withVideo(action) {
+  const link = get('#url').value.trim();
+  let url;
+  try {
+    url = new URL(link);
+    if (url.protocol !== 'https:' || url.username || url.password) throw Error();
+  } catch {
+    message.textContent = 'Indirizzo HTTPS non valido.';
     return;
   }
+  if (!/^\/(?:[a-z]{2}\/)?watch\/\d+\/?$/i.test(url.pathname)) {
+    return action(link);
+  }
+  message.textContent = 'Ricerca del flusso video…';
   setBusy(true);
-  progress.hidden = stop.hidden = false;
-  progress.value = 0;
-  message.textContent = 'Lettura delle tracce…';
-  let input, writer, conversion, directory, cancelled = false;
-  const name = 'riva-' + crypto.randomUUID() + '.mp4';
-  stop.onclick = () => {
-    cancelled = true;
-    conversion?.cancel().catch(() => {});
-    input?.dispose();
-  };
+  let stream;
   try {
-    await clearPreview();
-    if (!window.FileSystemFileHandle?.prototype.createWritable) {
-      message.textContent = 'Scrittura locale non disponibile. Aggiorna Safari o usa un browser più recente.';
-      return;
-    }
-    directory = await navigator.storage.getDirectory();
-    const handle = await directory.getFileHandle(name, {create:true});
-    writer = await handle.createWritable();
-    const target = new StreamTarget(new WritableStream({
-      write: ({position,data}) => writer.write({type:'write',position,data})
-    }), {chunked:true});
-    input = new Input({formats:[...HLS_FORMATS, MP4], source:new UrlSource(url,{
-      getRetryDelay: count => count < 2 ? 1 : null
-    })});
-    const output = new Output({format:new Mp4OutputFormat({fastStart:false}),target});
-    if (cancelled) throw Error();
-    conversion = await Conversion.init({input,output,tracks:'primary',
-      trim:sample ? {end:12} : undefined});
-    if (!conversion.isValid || conversion.discardedTracks.length) throw Error('Tracce incompatibili');
-    conversion.onProgress = fraction => {
-      progress.value = fraction;
-      message.textContent = 'Creazione MP4 · ' + Math.floor(fraction*100) + '%';
-    };
-    await conversion.execute();
-    await writer.close();
-    writer = null;
-    const file = await handle.getFile();
-    save.href = video.src = URL.createObjectURL(file);
-    lastFile = {directory, name};
-    save.hidden = video.hidden = get('#clear').hidden = false;
-    message.textContent = 'Pronto · ' + (file.size/1e6).toFixed(1) + ' MB';
-  } catch (error) {
-    console.warn(error.name);
-    message.textContent = cancelled ? 'Annullato' : 'Conversione fallita. Controlla la playlist, lo spazio e il supporto di scrittura del browser.';
-    await writer?.abort().catch(()=>{});
-    await directory?.removeEntry(name).catch(()=>{});
+    stream = await mediaUrl(url, AbortSignal.timeout(12000));
+    if (!stream.startsWith('https://')) throw Error();
+  } catch {
+    message.textContent = 'Questo link apre una pagina. Riva non riesce a leggerne il video. Serve un link HLS o MP4 accessibile.';
+    return;
   } finally {
-    input?.dispose();
-    progress.hidden = stop.hidden = true;
     setBusy(false);
   }
+  return action(stream);
 }
-get('#sample').onclick = () => convert(true);
-get('#full').onclick = () => convert(false);
+
+const manager = downloads({get, showSearch, setBusy, clearPreview, preview});
+get('#sample').onclick = () => withVideo(url => manager.start(true, url));
+get('#full').onclick = () => withVideo(url => manager.start(false, url));
 
 function showSearch(searching) {
   get('#catalog').hidden = !searching;
@@ -113,7 +106,7 @@ get('#link').onclick = () => {
   showSearch(false);
 };
 function setBusy(busy) {
-  for (const control of document.querySelectorAll('nav button, #url, #paste, .actions button, #sample')) {
+  for (const control of document.querySelectorAll('nav button, #url, #paste, #watch, #full, #sample')) {
     control.disabled = busy;
   }
 }
@@ -152,8 +145,8 @@ for (const event of ['timeupdate', 'progress', 'seeking']) {
   video.addEventListener(event, showBuffer);
 }
 
-get('#watch').onclick = async () => {
-  const url = get('#url').value.trim();
+get('#watch').onclick = () => withVideo(play);
+async function play(url) {
   if (!url.startsWith('https://')) {
     message.textContent = 'Indirizzo HTTPS non valido.';
     return;
@@ -243,19 +236,8 @@ get('form').onsubmit = async event => {
   source.onchange();
   request = new AbortController();
   const {signal} = request;
-  async function page(path) {
-    const url = new URL(path, root);
-    if (url.protocol !== 'https:') throw Error();
-    const response = await fetch(url, {signal, credentials:'omit', redirect:'error'});
-    if (!response.ok) throw Error();
-
-    const template = document.createElement('template');
-    template.innerHTML = await response.text();
-    const data = template.content.querySelector('[data-page]')?.dataset.page;
-    return {props:data ? JSON.parse(data).props : {}, content:template.content};
-  }
   async function search() {
-    const {props} = await page('/it/search?q=' + encodeURIComponent(query));
+    const {props} = await page(new URL('/it/search?q=' + encodeURIComponent(query), root), signal);
     return props.titles.map(title => {
       const poster = title.images?.find(image => image.type === 'poster');
       return {
@@ -264,21 +246,6 @@ get('form').onsubmit = async event => {
         previewPath: poster && props.cdn_url + '/images/' + encodeURIComponent(poster.filename)
       };
     });
-  }
-  async function mediaUrl(item) {
-    let path = '/it/watch/' + encodeURIComponent(item.id);
-    // Inspect inert markup only. Never mount an external frame or run its scripts.
-    for (let depth = 0; depth < 3; depth++) {
-      const current = new URL(path, root);
-      const {props, content} = await page(current);
-      const direct = content.querySelector('video[src],video source[src]')?.getAttribute('src');
-      const media = direct || props.playlistUrl || props.videoUrl;
-      if (media) return new URL(media, current).href;
-      const embed = props.embedUrl || content.querySelector('iframe[src]')?.getAttribute('src');
-      if (!embed) break;
-      path = new URL(embed, current);
-    }
-    throw Error();
   }
   info.textContent = 'Ricerca…';
   try {
@@ -305,7 +272,7 @@ get('form').onsubmit = async event => {
         results.inert = true;
         info.textContent = 'Apertura…';
         try {
-          const url = await mediaUrl(item);
+          const url = await mediaUrl(root + '/it/watch/' + encodeURIComponent(item.id), signal);
           if (signal.aborted) return;
           if (!url?.startsWith('https://')) throw Error();
           clearPreview();
@@ -324,6 +291,8 @@ get('form').onsubmit = async event => {
       results.append(button);
     }
   } catch {
-    if (!signal.aborted) info.textContent = 'Sorgente irraggiungibile o incompatibile con la ricerca dal browser.';
+    if (!signal.aborted) info.textContent = 'Riva non può leggere il catalogo. La sorgente potrebbe bloccare le richieste da questo sito.';
   }
 };
+
+manager.restore();
