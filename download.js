@@ -17,6 +17,38 @@ function eta(seconds) {
   return Math.floor(minutes / 60) + ' h ' + minutes % 60 + ' min rimasti';
 }
 
+// Sample once per second. Network bytes arrive before segments are committed,
+// while the MP4 timeline can advance from local files without any network.
+function transferMeter() {
+  const samples = [];
+  let received = 0;
+  let progressStart;
+  return {
+    add(bytes) {
+      received += bytes;
+    },
+    sample(progress, estimating) {
+      const now = performance.now() / 1000;
+      const point = {time:now, received, progress};
+      samples.push(point);
+      while (samples[0].time < now - 60) samples.shift();
+      const recent = samples.find(item => item.time >= now - 15);
+      const rate = (received - recent.received) / Math.max(1, now - recent.time);
+
+      if (!estimating) progressStart = undefined;
+      else progressStart ??= point;
+      let remaining = 0;
+      if (progressStart) {
+        const first = progressStart.time < samples[0].time ? samples[0] : progressStart;
+        const elapsed = now - first.time;
+        const advanced = progress - first.progress;
+        if (elapsed >= 5 && advanced > 0) remaining = elapsed * (1 - progress) / advanced;
+      }
+      return {rate, remaining};
+    }
+  };
+}
+
 function delay(ms, signal) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
@@ -52,7 +84,7 @@ async function fromDisk(file) {
   return response;
 }
 
-async function storeResponse(handle, response, signal) {
+async function storeResponse(handle, response, signal, meter) {
   const meta = new TextEncoder().encode(JSON.stringify({
     status:response.status, headers:[...response.headers],
     url:response.url, redirected:response.redirected
@@ -69,11 +101,29 @@ async function storeResponse(handle, response, signal) {
       clearTimeout(timer);
       timer = setTimeout(() => idle.abort(new DOMException('Timeout', 'TimeoutError')), 90000);
     }
+    // Avoid a separate filesystem write for every small network packet.
+    const batchSize = 256 * 1024;
+    let batch = new Uint8Array(batchSize);
+    let used = 0;
     const monitor = new TransformStream({
       start: resetDeadline,
       transform(chunk, output) {
         resetDeadline();
-        output.enqueue(chunk);
+        meter.add(chunk.byteLength);
+        if (used && used + chunk.byteLength > batchSize) {
+          output.enqueue(batch.subarray(0, used));
+          batch = new Uint8Array(batchSize);
+          used = 0;
+        }
+        if (chunk.byteLength >= batchSize) {
+          output.enqueue(chunk);
+        } else {
+          batch.set(chunk, used);
+          used += chunk.byteLength;
+        }
+      },
+      flush(output) {
+        if (used) output.enqueue(batch.subarray(0, used));
       }
     });
     try {
@@ -105,7 +155,7 @@ async function indexPlaylist(response, url, segments) {
   files.forEach((file, index) => segments.set(file, {track,index}));
 }
 
-function cachedFetch(directory, controller, report, sample, pending) {
+function cachedFetch(directory, controller, report, sample, pending, meter) {
   const segments = new Map();
   const lookahead = 6;
   const maxPending = 12;
@@ -141,7 +191,7 @@ function cachedFetch(directory, controller, report, sample, pending) {
           }
           throw new TypeError('Temporarily unavailable');
         }
-        const bytes = await storeResponse(handle, response, signal);
+        const bytes = await storeResponse(handle, response, signal, meter);
         report(bytes);
         return handle.getFile();
       } catch (error) {
@@ -255,7 +305,7 @@ async function inputSource(url, fetchFn, controller) {
   });
 }
 
-async function assemble(job, directory, controller, report) {
+async function assemble(job, directory, controller, report, meter) {
   const parts = await directory.getDirectoryHandle('parts', {create:true});
   const handle = await directory.getFileHandle(fileName, {create:true});
   const writer = await handle.createWritable();
@@ -270,7 +320,7 @@ async function assemble(job, directory, controller, report) {
   signal.addEventListener('abort', cancel);
   try {
     signal.throwIfAborted();
-    const source = await inputSource(job.url, cachedFetch(parts, controller, report, job.sample, pending), controller);
+    const source = await inputSource(job.url, cachedFetch(parts, controller, report, job.sample, pending, meter), controller);
     signal.throwIfAborted();
     input = new Input({formats:[...HLS_FORMATS, MP4], source});
     const target = new StreamTarget(new WritableStream({
@@ -319,10 +369,12 @@ export function downloads({get, showSearch, setBusy, clearPreview, preview}) {
   }
   document.addEventListener('visibilitychange', keepAwake);
 
-  function display(job, status, rate = 0, remaining = 0) {
+  function display(job, status, {rate, remaining} = {}) {
     progress.value = job.progress;
     message.textContent = status + ' · ' + (job.progress * 100).toFixed(2).replace('.', ',') + '%';
-    stats.textContent = mb(job.bytes) + (active ? ' · ' + mb(rate) + '/s · ' + eta(remaining) : '');
+    stats.textContent = active
+      ? mb(job.bytes) + ' · ' + eta(remaining) + '\n' + mb(rate) + '/s · ultimi 15 s'
+      : mb(job.bytes);
     progress.hidden = stats.hidden = pause.hidden = stop.hidden = false;
     pause.textContent = active ? 'Pausa' : 'Riprendi';
     pause.disabled = stop.disabled = false;
@@ -344,17 +396,21 @@ export function downloads({get, showSearch, setBusy, clearPreview, preview}) {
     const controller = new AbortController();
     active = controller;
     keepAwake();
-    const start = performance.now();
-    const previous = job.progress;
-    let cached = previous > 0;
-    let received = 0;
-    let last = 0;
+    const meter = transferMeter();
+    let cached = job.progress > 0;
     let waiting = '';
+    let lastSaved = performance.now();
+    function refresh() {
+      if (controller.signal.aborted || active !== controller || job.state !== 'running') return;
+      let status = job.progress > 0 ? 'Creazione MP4' : 'Lettura delle tracce';
+      if (cached) status = 'Recupero segmenti';
+      if (waiting) status = waiting;
+      display(job, status, meter.sample(job.progress, !cached && !waiting));
+    }
     function report(bytes, status, fraction) {
       if (controller.signal.aborted || active !== controller) return;
       if (status) waiting = status;
       if (bytes) {
-        received += bytes;
         job.bytes += bytes;
         waiting = '';
       }
@@ -362,19 +418,18 @@ export function downloads({get, showSearch, setBusy, clearPreview, preview}) {
         job.progress = Math.min(0.9999, fraction);
         cached = false;
       }
-      const elapsed = (performance.now() - start) / 1000;
-      if (!bytes && !status && elapsed - last < 0.25) return;
-      last = elapsed;
-      persist(job);
-      const left = elapsed * (1-job.progress) / (job.progress-previous);
-      display(job, waiting || (cached ? 'Recupero segmenti' : 'Creazione MP4'),
-        waiting ? 0 : received / Math.max(elapsed, 0.1), waiting ? 0 : left);
+      if (bytes || performance.now() - lastSaved >= 1000) {
+        lastSaved = performance.now();
+        progress.value = job.progress;
+        persist(job);
+      }
     }
+    const timer = setInterval(refresh, 1000);
     try {
       job.state = 'running';
       persist(job);
-      display(job, cached ? 'Recupero segmenti' : 'Lettura delle tracce');
-      const file = await assemble(job, directory, controller, report);
+      refresh();
+      const file = await assemble(job, directory, controller, report, meter);
       pause.disabled = stop.disabled = true;
       job.state = 'ready';
       persist(job);
@@ -396,6 +451,7 @@ export function downloads({get, showSearch, setBusy, clearPreview, preview}) {
       if (String(reason).startsWith('HTTP')) status = 'Video non disponibile (' + reason + ')';
       display(job, status);
     } finally {
+      clearInterval(timer);
       active = null;
       wake?.release().catch(() => {});
       wake = null;
