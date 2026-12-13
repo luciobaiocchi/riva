@@ -1,48 +1,3 @@
-// The bookmark runs only when the user selects it in the active tab.
-// It never loads remote code or sends the media address to another site.
-function rivaLink() {
-  const valid = (value, section) => {
-    try {
-      const url = new URL(value);
-      return url.origin === 'https://vixcloud.cc' &&
-        url.pathname.startsWith('/' + section + '/') && !url.username && !url.password;
-    } catch {
-      return false;
-    }
-  };
-
-  if (location.protocol === 'https:' && /^\/it\/iframe\/\d+\/?$/.test(location.pathname)) {
-    const frame = [...document.querySelectorAll('iframe[src]')].find(item => valid(item.src, 'embed'));
-    if (!frame) return alert('Player non disponibile su questa pagina.');
-    location.assign(frame.src);
-    return;
-  }
-  if (!valid(location.href, 'embed')) return alert('Apri prima il player dalla pagina Riva Link.');
-  const video = document.querySelector('video');
-  const resources = performance.getEntriesByType('resource').map(entry => entry.name);
-  let playlist = [video?.currentSrc, video?.src, ...resources].find(url => valid(url, 'playlist'));
-  const master = window.masterPlaylist;
-  if (!playlist && valid(master?.url, 'playlist') && master.params) {
-    const url = new URL(master.url);
-    for (const [key, value] of Object.entries(master.params)) {
-      if (value != null) url.searchParams.set(key, value);
-    }
-    const options = new URLSearchParams(location.search);
-    for (const key of ['lang', 'scz']) {
-      if (options.has(key) && !url.searchParams.has(key)) url.searchParams.set(key, options.get(key));
-    }
-    playlist = url.href;
-  }
-  if (!playlist) return alert('Avvia il video e poi tocca di nuovo Riva Link.');
-
-  const manual = () => prompt('Copia il link e incollalo in Riva', playlist);
-  if (!navigator.clipboard?.writeText) return manual();
-  navigator.clipboard.writeText(playlist).then(
-    () => alert('Link copiato. In Riva scegli “Da link” e tocca “Incolla”.'),
-    manual
-  );
-}
-
 const address = document.querySelector('#address');
 const statusText = document.querySelector('#status');
 const openPlayer = document.querySelector('#open');
@@ -162,15 +117,31 @@ document.querySelector('#paste').onclick = async () => {
   }
 };
 
-document.querySelector('#copy').onclick = async () => {
-  const source = 'javascript:void(' + rivaLink.toString().replace(/\s+/g,' ') + ')()';
+// Keep the bookmark available as plain text. It only runs when selected in the player's tab.
+const copy = document.querySelector('#copy');
+async function loadBookmark() {
+  copy.disabled = true;
   try {
-    await navigator.clipboard.writeText(source);
+    const response = await fetch('preferito.txt', {signal:AbortSignal.timeout(8000)});
+    if (!response.ok) throw Error();
+    const source = (await response.text()).trim().replace(/\s+/g,' ');
+    if (!source.startsWith('javascript:void(async function rivaLink()')) throw Error();
+    code.value = source;
+  } catch {
+    feedback.textContent = 'Codice non disponibile. Ricarica la pagina per riprovare.';
+    return;
+  }
+  copy.disabled = false;
+}
+
+copy.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(code.value);
     feedback.textContent = 'Codice copiato. Ora modifica il preferito e incollalo al posto dell’indirizzo.';
   } catch {
-    code.value = source;
     code.hidden = false;
     code.select();
     feedback.textContent = 'Copia il codice selezionato.';
   }
 };
+loadBookmark();
