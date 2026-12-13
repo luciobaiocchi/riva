@@ -90,9 +90,29 @@ async function storeResponse(handle, response, signal) {
   return (await handle.getFile()).size - 4 - meta.length;
 }
 
-function cachedFetch(directory, controller, report) {
-  const pending = new Map();
-  async function load(request) {
+// Index only finite playlists made of independent files. The muxer selects
+// the tracks and the order, including after a restart or a seek.
+async function indexPlaylist(response, url, segments) {
+  const type = response.headers.get('Content-Type') || '';
+  if (!/mpegurl/i.test(type) && !/\.m3u8?(?:[?#]|$)/i.test(url)) return;
+  const text = await response.clone().text();
+  if (!text.includes('#EXT-X-ENDLIST') || /#EXT-X-(BYTERANGE|GAP|PART:)/.test(text)) return;
+  const files = text.split(/\r?\n/).map(line => line.trim())
+    .filter(line => line && !line.startsWith('#'))
+    .map(line => new URL(line, response.url || url).href);
+  if (new Set(files).size !== files.length) return;
+  const track = { files, last: -1, scheduled: -1 };
+  files.forEach((file, index) => segments.set(file, {track,index}));
+}
+
+function cachedFetch(directory, controller, report, sample, pending) {
+  const segments = new Map();
+  const lookahead = 6;
+  const maxPending = 12;
+  let retryAfter = 0;
+  let prefetchAfter = 0;
+
+  async function load(request, speculative) {
     const handle = await cacheFile(directory, request);
     const cached = await handle.getFile();
     if (cached.size) return cached;
@@ -100,12 +120,21 @@ function cachedFetch(directory, controller, report) {
     let attempts = 0;
     while (true) {
       signal.throwIfAborted();
+      if (retryAfter > Date.now()) await delay(retryAfter - Date.now(), signal);
+      signal.throwIfAborted();
       try {
         const timeout = new AbortController();
         const timer = setTimeout(() => timeout.abort(), 90000);
         const response = await fetch(request, {signal:AbortSignal.any([signal, timeout.signal])})
           .finally(() => clearTimeout(timer));
         if (!response.ok) {
+          await response.body?.cancel();
+          if (response.status === 429 || response.status === 503) {
+            const header = response.headers.get('Retry-After');
+            const until = Number(header) ? Date.now() + Number(header) * 1000 : Date.parse(header);
+            retryAfter = Math.max(retryAfter, until || Date.now() + 5000);
+          }
+          if (speculative) throw new Error('Prefetch failed');
           if (response.status < 500 && ![408,429].includes(response.status)) {
             controller.abort('HTTP ' + response.status);
             throw signal.reason;
@@ -116,6 +145,7 @@ function cachedFetch(directory, controller, report) {
         report(bytes);
         return handle.getFile();
       } catch (error) {
+        if (speculative) throw error;
         signal.throwIfAborted();
         if (!['TypeError','TimeoutError','NetworkError','AbortError'].includes(error.name)) {
           controller.abort(error.name);
@@ -127,14 +157,46 @@ function cachedFetch(directory, controller, report) {
       }
     }
   }
+
+  function getFile(request, speculative = false) {
+    const id = JSON.stringify([request.url, request.headers.get('Range')]);
+    if (!pending.has(id)) {
+      const file = load(request, speculative).catch(error => {
+        if (!speculative) throw error;
+        // A failed prediction must not cancel the job. Retry on demand.
+        prefetchAfter = Date.now() + 10000;
+        return null;
+      }).finally(() => pending.delete(id));
+      pending.set(id, file);
+    }
+    return pending.get(id);
+  }
+
+  function schedule(request, {track,index}) {
+    const sequential = index === track.last + 1 && index > 0;
+    track.last = index;
+    if (!sequential || request.headers.get('Range') !== 'bytes=0-') return;
+    const end = Math.min(index + lookahead, track.files.length - 1);
+    for (let next = Math.max(index, track.scheduled) + 1; next <= end; next++) {
+      if (pending.size >= maxPending) break;
+      const url = track.files[next];
+      if (!url.startsWith('https://')) break;
+      getFile(new Request(url, {headers:{Range:'bytes=0-'}, signal:controller.signal}), true);
+      track.scheduled = next;
+    }
+  }
+
   return async (url, init) => {
     const signal = AbortSignal.any([controller.signal, init.signal]);
     const request = new Request(url, {...init, signal});
-    const id = JSON.stringify([request.url, request.headers.get('Range')]);
-    if (!pending.has(id)) {
-      pending.set(id, load(request).finally(() => pending.delete(id)));
-    }
-    return fromDisk(await pending.get(id));
+    const segment = segments.get(request.url);
+    const file = getFile(request);
+    if (segment && Date.now() >= prefetchAfter) schedule(request, segment);
+    const saved = await file;
+    signal.throwIfAborted();
+    const response = await fromDisk(saved || await getFile(request));
+    if (!sample && !segment) await indexPlaylist(response, request.url, segments);
+    return response;
   };
 }
 
@@ -198,6 +260,7 @@ async function assemble(job, directory, controller, report) {
   const handle = await directory.getFileHandle(fileName, {create:true});
   const writer = await handle.createWritable();
   const {signal} = controller;
+  const pending = new Map();
   let input;
   let conversion;
   const cancel = () => {
@@ -207,7 +270,7 @@ async function assemble(job, directory, controller, report) {
   signal.addEventListener('abort', cancel);
   try {
     signal.throwIfAborted();
-    const source = await inputSource(job.url, cachedFetch(parts, controller, report), controller);
+    const source = await inputSource(job.url, cachedFetch(parts, controller, report, job.sample, pending), controller);
     signal.throwIfAborted();
     input = new Input({formats:[...HLS_FORMATS, MP4], source});
     const target = new StreamTarget(new WritableStream({
@@ -228,6 +291,11 @@ async function assemble(job, directory, controller, report) {
   } finally {
     signal.removeEventListener('abort', cancel);
     input?.dispose();
+    // Drain in-flight writes before releasing the job lock or deleting parts.
+    if (pending.size) {
+      controller.abort();
+      await Promise.allSettled(pending.values());
+    }
   }
 }
 
