@@ -14,51 +14,38 @@
 </head>
 <body>
 <header><strong><img src="icon.png" alt="" width="40" height="40">Riva</strong>
-<button id="help">Guida</button></header>
+</header>
 <main>
-<h1>Video offline</h1>
-<p>Salva un video in MP4 direttamente sul tuo dispositivo.</p>
+<h1>La tua videoteca</h1>
 <article>
-<nav><button id="link" aria-pressed="true">Da link</button><button id="search" aria-pressed="false">Cerca video</button></nav>
-<section id="catalog" hidden>
+<nav><button id="search" aria-pressed="true">Cerca video</button><button id="link" aria-pressed="false">Da link</button></nav>
+<section id="catalog">
 <form>
-<label for="source">Catalogo</label>
-<select id="source">
-<option value="sc">StreamingCommunity</option>
-<option value="peertube.tv">PeerTube</option>
-<option value="framatube.org">Framatube</option>
-</select>
+<label for="source">Sorgente</label>
+<div class="field"><input id="source" required inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…" list="sources"><button type="button" id="edit">Modifica</button></div>
+<datalist id="sources"><option value="https://peertube.tv"><option value="https://framatube.org"></datalist>
 <label for="query">Titolo</label>
-<input id="query" placeholder="Cerca per titolo" required>
-<button class="primary">Cerca</button>
+<div class="field"><input id="query" type="search" placeholder="Cerca per titolo" required><button type="submit">Cerca</button></div>
 </form>
 <p id="info" role="status"></p><div id="results"></div>
 </section>
-<section id="import">
+<section id="import" hidden>
+<div id="direct">
 <label for="url">Link del video</label>
 <div class="field"><input type="url" autocomplete="off" id="url" placeholder="https://…" spellcheck="false"><button id="paste">Incolla</button></div>
-<p class="hint">Playlist HLS (.m3u8) o file MP4 accessibili dal browser</p>
-<button class="primary" id="full">Prepara MP4</button>
+</div>
+<h2 id="title"></h2>
+<video hidden controls playsinline></video>
+<div class="actions"><button id="watch">Guarda</button><button id="full">Scarica MP4</button></div>
 <button id="sample">Prova 12 secondi</button>
 <button id="stop" hidden>Annulla</button>
 <p role="status" id="message"></p>
 <progress hidden max="1"></progress>
-<video hidden controls playsinline></video>
 <a class="primary" id="save" hidden download="Riva.mp4">Salva MP4</a>
 <button id="clear" hidden>Elimina copia temporanea</button>
 </section>
 </article>
-<details id="guide"><summary>Come importare da StreamingCommunity</summary>
-<ol>
-<li>In Safari salva questa pagina nei preferiti con il nome Riva.</li>
-<li>Copia il codice e sostituisci l’indirizzo del preferito con il testo copiato.<br><button id="copy">Copia codice del preferito</button></li>
-<li>Da “Cerca video” apri il catalogo, scegli un film e attiva il preferito Riva nella scheda del film.</li>
-<li>Avvia il player e attiva ancora Riva. Copia il link temporaneo e incollalo in “Da link”.</li>
-</ol>
-</details>
-<details><summary>Come salvare su iPhone e iPad</summary>
-<p>In Safari usa Condividi e Aggiungi alla schermata Home. Durante la conversione tieni aperta l’app. Premi Salva MP4 e, se si apre il video, scegli Condividi e Salva su File. Dopo il salvataggio puoi eliminare la copia temporanea.</p>
-</details>
 </main>
+<script defer src="hls.min.js"></script>
 <script type="module" src="app.js"></script>
 </body></html>
