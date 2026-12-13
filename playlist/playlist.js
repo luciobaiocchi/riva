@@ -20,7 +20,19 @@ function rivaLink() {
   if (!valid(location.href, 'embed')) return alert('Apri prima il player dalla pagina Riva Link.');
   const video = document.querySelector('video');
   const resources = performance.getEntriesByType('resource').map(entry => entry.name);
-  const playlist = [video?.currentSrc, video?.src, ...resources].find(url => valid(url, 'playlist'));
+  let playlist = [video?.currentSrc, video?.src, ...resources].find(url => valid(url, 'playlist'));
+  const master = window.masterPlaylist;
+  if (!playlist && valid(master?.url, 'playlist') && master.params) {
+    const url = new URL(master.url);
+    for (const [key, value] of Object.entries(master.params)) {
+      if (value != null) url.searchParams.set(key, value);
+    }
+    const options = new URLSearchParams(location.search);
+    for (const key of ['lang', 'scz']) {
+      if (options.has(key) && !url.searchParams.has(key)) url.searchParams.set(key, options.get(key));
+    }
+    playlist = url.href;
+  }
   if (!playlist) return alert('Avvia il video e poi tocca di nuovo Riva Link.');
 
   const manual = () => prompt('Copia il link e incollalo in Riva', playlist);
